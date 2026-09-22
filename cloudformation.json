@@ -1,0 +1,277 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Personal study timer API: Lambda + DynamoDB + HTTP API",
+  "Parameters": {
+    "AccessToken": {
+      "Type": "String",
+      "NoEcho": true,
+      "MinLength": 32,
+      "MaxLength": 128,
+      "AllowedPattern": "[a-zA-Z0-9_-]+"
+    },
+    "AllowedOrigin": {
+      "Type": "String",
+      "Default": "http://localhost:8080",
+      "Description": "Exact browser origin, without trailing slash"
+    }
+  },
+  "Resources": {
+    "Table": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "id",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "owner",
+            "AttributeType": "S"
+          },
+          {
+            "AttributeName": "savedAt",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "id",
+            "KeyType": "HASH"
+          }
+        ],
+        "GlobalSecondaryIndexes": [
+          {
+            "IndexName": "BySavedAt",
+            "KeySchema": [
+              {
+                "AttributeName": "owner",
+                "KeyType": "HASH"
+              },
+              {
+                "AttributeName": "savedAt",
+                "KeyType": "RANGE"
+              }
+            ],
+            "Projection": {
+              "ProjectionType": "ALL"
+            }
+          }
+        ]
+      }
+    },
+    "Role": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "study-records-only",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:PutItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Table",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:Query"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "${Table.Arn}/index/BySavedAt"
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "LogGroup",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "LogGroup": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "LogGroupName": {
+          "Fn::Sub": "/aws/lambda/${AWS::StackName}-api"
+        },
+        "RetentionInDays": 7
+      }
+    },
+    "Function": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "FunctionName": {
+          "Fn::Sub": "${AWS::StackName}-api"
+        },
+        "Runtime": "nodejs22.x",
+        "Handler": "index.handler",
+        "Timeout": 10,
+        "MemorySize": 128,
+        "Role": {
+          "Fn::GetAtt": [
+            "Role",
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "TABLE_NAME": {
+              "Ref": "Table"
+            },
+            "ACCESS_TOKEN": {
+              "Ref": "AccessToken"
+            }
+          }
+        },
+        "Code": {
+          "ZipFile": "const crypto = require('node:crypto');\n\nfunction makeHandler({ store, token, now = () => new Date() }) {\n  const reply = (statusCode, data) => ({ statusCode,\n    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },\n    body: JSON.stringify(data) });\n  return async event => {\n    const supplied = event.headers?.authorization || event.headers?.Authorization || '';\n    const expected = `Bearer ${token}`;\n    const a = Buffer.from(supplied), b = Buffer.from(expected);\n    if (!token || a.length !== b.length || !crypto.timingSafeEqual(a, b))\n      return reply(401, { error: '접근 암호를 확인해주세요.' });\n    try {\n      if (event.routeKey === 'GET /sessions') {\n        return reply(200, { items: await store.list() });\n      }\n      if (event.routeKey !== 'POST /sessions') return reply(404, { error: '없는 경로입니다.' });\n      const raw = event.isBase64Encoded ? Buffer.from(event.body || '', 'base64').toString() : event.body || '';\n      if (Buffer.byteLength(raw) > 2048) return reply(413, { error: '요청이 너무 큽니다.' });\n      let data;\n      try { data = JSON.parse(raw); } catch { return reply(400, { error: 'JSON 형식이 올바르지 않습니다.' }); }\n      if (!data || Array.isArray(data) || typeof data !== 'object') return reply(400, { error: '기록 형식이 잘못되었습니다.' });\n      const { id, subject, durationSeconds, startedAt, mode } = data;\n      if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)\n        || typeof subject !== 'string' || !subject.trim() || subject.trim().length > 60\n        || !Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400\n        || typeof startedAt !== 'string' || !Number.isFinite(Date.parse(startedAt))\n        || !['manual', 'pose'].includes(mode)) return reply(400, { error: '과목, 시간 또는 기록 형식이 올바르지 않습니다.' });\n      const item = { id, subject: subject.trim(), durationSeconds,\n        startedAt: new Date(startedAt).toISOString(), mode, savedAt: now().toISOString() };\n      try { await store.put(item); }\n      catch (error) {\n        if (error.name === 'ConditionalCheckFailedException') return reply(200, { id, duplicate: true });\n        throw error;\n      }\n      return reply(201, { item });\n    } catch (error) {\n      console.error('Storage failure:', error.name);\n      return reply(500, { error: '저장소 연결에 실패했습니다. 잠시 후 다시 시도해주세요.' });\n    }\n  };\n}\n\nlet liveHandler;\nexports.handler = async event => {\n  if (!liveHandler) {\n    const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');\n    const { DynamoDBDocumentClient, PutCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');\n    const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));\n    const TableName = process.env.TABLE_NAME;\n    liveHandler = makeHandler({ token: process.env.ACCESS_TOKEN, store: {\n      put: item => db.send(new PutCommand({ TableName, Item: { ...item, owner: 'personal' }, ConditionExpression: 'attribute_not_exists(id)' })),\n      list: async () => {\n        const result = await db.send(new QueryCommand({ TableName, IndexName: 'BySavedAt',\n          KeyConditionExpression: '#owner = :owner', ExpressionAttributeNames: { '#owner': 'owner' },\n          ExpressionAttributeValues: { ':owner': 'personal' }, ScanIndexForward: false, Limit: 50 }));\n        return (result.Items || []).map(({ owner, ...item }) => item);\n      }\n    } });\n  }\n  return liveHandler(event);\n};\nexports.makeHandler = makeHandler;\n"
+        }
+      }
+    },
+    "Api": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "Name": {
+          "Fn::Sub": "${AWS::StackName}-http"
+        },
+        "ProtocolType": "HTTP",
+        "CorsConfiguration": {
+          "AllowOrigins": [
+            {
+              "Ref": "AllowedOrigin"
+            }
+          ],
+          "AllowMethods": [
+            "GET",
+            "POST"
+          ],
+          "AllowHeaders": [
+            "authorization",
+            "content-type"
+          ],
+          "MaxAge": 300
+        }
+      }
+    },
+    "Integration": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "Function",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0"
+      }
+    },
+    "GetRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "GET /sessions",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        }
+      }
+    },
+    "PostRoute": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /sessions",
+        "Target": {
+          "Fn::Sub": "integrations/${Integration}"
+        }
+      }
+    },
+    "Stage": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "StageName": "$default",
+        "AutoDeploy": true,
+        "DefaultRouteSettings": {
+          "ThrottlingBurstLimit": 5,
+          "ThrottlingRateLimit": 2
+        }
+      }
+    },
+    "Invoke": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Function"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/sessions"
+        }
+      }
+    }
+  },
+  "Outputs": {
+    "ApiUrl": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Api",
+          "ApiEndpoint"
+        ]
+      }
+    },
+    "TableName": {
+      "Value": {
+        "Ref": "Table"
+      }
+    },
+    "FunctionName": {
+      "Value": {
+        "Ref": "Function"
+      }
+    }
+  }
+}

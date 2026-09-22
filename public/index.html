@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>공시 · 공부시간 기록</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+<main>
+
+  <header>
+    <a class="brand" href="./">
+      공시
+      <span>STUDY CLOUD</span>
+    </a>
+
+    <span class="tag">나의 공부를 차곡차곡</span>
+  </header>
+
+
+  <section class="intro">
+    <p class="eyebrow">SMALL STEPS, EVERY DAY</p>
+
+    <h1>
+      공부하는 순간을<br>
+      자동으로 기록해요.
+    </h1>
+
+    <p>
+      카메라로 공부 자세를 인식해 시간을 측정하고,
+      마치면 클라우드에 저장하세요.
+    </p>
+  </section>
+
+
+  <!-- 로그인 영역 -->
+  <section class="card setup">
+    <div class="row">
+
+      <div>
+        <h2>내 계정</h2>
+
+        <p id="auth-state" class="muted">
+          Google 계정으로 로그인해주세요.
+        </p>
+      </div>
+
+      <div class="controls">
+        <button id="login" class="primary">
+          Google로 로그인
+        </button>
+
+        <button id="logout" class="quiet" hidden>
+          로그아웃
+        </button>
+      </div>
+
+    </div>
+  </section>
+
+
+  <div class="grid">
+
+    <!-- 공부 측정 -->
+    <section class="card timer-card">
+
+      <div class="row">
+        <h2>자세 인식 자동 측정</h2>
+        <span id="state" class="pill">카메라 대기</span>
+      </div>
+
+
+      <label for="subject">
+        공부할 과목
+      </label>
+
+      <input
+        id="subject"
+        maxlength="60"
+        placeholder="예: 자료구조"
+        value="자율 공부"
+      >
+
+
+      <div class="camera-preview">
+
+        <div id="camera-placeholder">
+          <span class="camera-icon" aria-hidden="true">◎</span>
+
+          <strong>
+            공부 자세를 기다리고 있어요
+          </strong>
+
+          <p>
+            자동 측정을 시작하면 여기에 카메라가 표시돼요.
+          </p>
+        </div>
+
+        <canvas
+          id="canvas"
+          width="240"
+          height="240"
+          hidden
+        ></canvas>
+
+      </div>
+
+
+      <p
+        id="pose-state"
+        class="pose-status"
+        aria-live="polite"
+      >
+        공부 자세일 때 측정하고, 일어서면 멈춰요.
+      </p>
+
+
+      <div
+        id="time"
+        class="time"
+        role="timer"
+      >
+        00:00:00
+      </div>
+
+
+      <div class="controls">
+
+        <button
+          id="camera"
+          class="primary"
+        >
+          자동 측정 시작
+        </button>
+
+        <button id="save">
+          마치고 저장
+        </button>
+
+        <button
+          id="reset"
+          class="quiet"
+        >
+          초기화
+        </button>
+
+      </div>
+
+
+      <p
+        id="message"
+        class="message"
+        aria-live="polite"
+      >
+        시작 버튼을 눌러 카메라를 허용해주세요.
+        영상은 이 브라우저에서만 처리해요.
+      </p>
+
+
+      <details class="manual-option">
+
+        <summary>
+          카메라 없이 수동으로 측정하기
+        </summary>
+
+        <p>
+          카메라를 사용하기 어려울 때
+          직접 시작하고 멈출 수 있어요.
+        </p>
+
+        <button id="toggle">
+          수동 측정 시작
+        </button>
+
+      </details>
+
+    </section>
+
+
+    <!-- 최근 기록 -->
+    <section class="card">
+
+      <div class="row">
+
+        <h2>
+          최근 공부 기록
+        </h2>
+
+        <button
+          id="refresh"
+          class="quiet"
+        >
+          새로고침
+        </button>
+
+      </div>
+
+      <p class="muted">
+        로그인한 계정의 최근 공부 기록
+      </p>
+
+      <ul id="records">
+
+        <li class="empty">
+          Google 로그인 후 공부 기록을 확인할 수 있어요.
+        </li>
+
+      </ul>
+
+    </section>
+
+  </div>
+
+
+  <footer>
+    공시 · Teachable Machine 자세 인식 + AWS 클라우드 기록
+  </footer>
+
+</main>
+
+<script
+  type="module"
+  src="app.js"
+></script>
+
+</body>
+</html>
