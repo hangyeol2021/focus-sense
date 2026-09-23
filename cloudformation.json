@@ -1,18 +1,19 @@
 {
   "AWSTemplateFormatVersion": "2010-09-09",
-  "Description": "Personal study timer API: Lambda + DynamoDB + HTTP API",
+  "Description": "Focus Sense API: Cognito JWT + API Gateway + Lambda + DynamoDB",
   "Parameters": {
-    "AccessToken": {
-      "Type": "String",
-      "NoEcho": true,
-      "MinLength": 32,
-      "MaxLength": 128,
-      "AllowedPattern": "[a-zA-Z0-9_-]+"
-    },
     "AllowedOrigin": {
       "Type": "String",
-      "Default": "http://localhost:8080",
+      "Default": "https://dd0vak8p8f011.cloudfront.net",
       "Description": "Exact browser origin, without trailing slash"
+    },
+    "UserPoolId": {
+      "Type": "String",
+      "Description": "Existing Cognito User Pool ID"
+    },
+    "AppClientId": {
+      "Type": "String",
+      "Description": "Existing Cognito SPA App Client ID"
     }
   },
   "Resources": {
@@ -150,14 +151,11 @@
           "Variables": {
             "TABLE_NAME": {
               "Ref": "Table"
-            },
-            "ACCESS_TOKEN": {
-              "Ref": "AccessToken"
             }
           }
         },
         "Code": {
-          "ZipFile": "const crypto = require('node:crypto');\n\nfunction makeHandler({ store, token, now = () => new Date() }) {\n  const reply = (statusCode, data) => ({ statusCode,\n    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },\n    body: JSON.stringify(data) });\n  return async event => {\n    const supplied = event.headers?.authorization || event.headers?.Authorization || '';\n    const expected = `Bearer ${token}`;\n    const a = Buffer.from(supplied), b = Buffer.from(expected);\n    if (!token || a.length !== b.length || !crypto.timingSafeEqual(a, b))\n      return reply(401, { error: '접근 암호를 확인해주세요.' });\n    try {\n      if (event.routeKey === 'GET /sessions') {\n        return reply(200, { items: await store.list() });\n      }\n      if (event.routeKey !== 'POST /sessions') return reply(404, { error: '없는 경로입니다.' });\n      const raw = event.isBase64Encoded ? Buffer.from(event.body || '', 'base64').toString() : event.body || '';\n      if (Buffer.byteLength(raw) > 2048) return reply(413, { error: '요청이 너무 큽니다.' });\n      let data;\n      try { data = JSON.parse(raw); } catch { return reply(400, { error: 'JSON 형식이 올바르지 않습니다.' }); }\n      if (!data || Array.isArray(data) || typeof data !== 'object') return reply(400, { error: '기록 형식이 잘못되었습니다.' });\n      const { id, subject, durationSeconds, startedAt, mode } = data;\n      if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)\n        || typeof subject !== 'string' || !subject.trim() || subject.trim().length > 60\n        || !Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400\n        || typeof startedAt !== 'string' || !Number.isFinite(Date.parse(startedAt))\n        || !['manual', 'pose'].includes(mode)) return reply(400, { error: '과목, 시간 또는 기록 형식이 올바르지 않습니다.' });\n      const item = { id, subject: subject.trim(), durationSeconds,\n        startedAt: new Date(startedAt).toISOString(), mode, savedAt: now().toISOString() };\n      try { await store.put(item); }\n      catch (error) {\n        if (error.name === 'ConditionalCheckFailedException') return reply(200, { id, duplicate: true });\n        throw error;\n      }\n      return reply(201, { item });\n    } catch (error) {\n      console.error('Storage failure:', error.name);\n      return reply(500, { error: '저장소 연결에 실패했습니다. 잠시 후 다시 시도해주세요.' });\n    }\n  };\n}\n\nlet liveHandler;\nexports.handler = async event => {\n  if (!liveHandler) {\n    const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');\n    const { DynamoDBDocumentClient, PutCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');\n    const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));\n    const TableName = process.env.TABLE_NAME;\n    liveHandler = makeHandler({ token: process.env.ACCESS_TOKEN, store: {\n      put: item => db.send(new PutCommand({ TableName, Item: { ...item, owner: 'personal' }, ConditionExpression: 'attribute_not_exists(id)' })),\n      list: async () => {\n        const result = await db.send(new QueryCommand({ TableName, IndexName: 'BySavedAt',\n          KeyConditionExpression: '#owner = :owner', ExpressionAttributeNames: { '#owner': 'owner' },\n          ExpressionAttributeValues: { ':owner': 'personal' }, ScanIndexForward: false, Limit: 50 }));\n        return (result.Items || []).map(({ owner, ...item }) => item);\n      }\n    } });\n  }\n  return liveHandler(event);\n};\nexports.makeHandler = makeHandler;\n"
+          "ZipFile": "function getUserId(event) {\n  const claims = event?.requestContext?.authorizer?.jwt?.claims;\n  const sub = claims?.sub;\n  return typeof sub === 'string' && sub.trim() ? sub.trim() : null;\n}\n\nfunction makeHandler({ store, now = () => new Date() }) {\n  const reply = (statusCode, data) => ({\n    statusCode,\n    headers: {\n      'content-type': 'application/json; charset=utf-8',\n      'cache-control': 'no-store'\n    },\n    body: JSON.stringify(data)\n  });\n\n  return async event => {\n    const owner = getUserId(event);\n    if (!owner) return reply(401, { error: '로그인이 필요합니다.' });\n\n    try {\n      if (event.routeKey === 'GET /sessions') {\n        return reply(200, { items: await store.list(owner) });\n      }\n\n      if (event.routeKey !== 'POST /sessions') {\n        return reply(404, { error: '없는 경로입니다.' });\n      }\n\n      const raw = event.isBase64Encoded\n        ? Buffer.from(event.body || '', 'base64').toString()\n        : event.body || '';\n\n      if (Buffer.byteLength(raw) > 2048) {\n        return reply(413, { error: '요청이 너무 큽니다.' });\n      }\n\n      let data;\n      try {\n        data = JSON.parse(raw);\n      } catch {\n        return reply(400, { error: 'JSON 형식이 올바르지 않습니다.' });\n      }\n\n      if (!data || Array.isArray(data) || typeof data !== 'object') {\n        return reply(400, { error: '기록 형식이 잘못되었습니다.' });\n      }\n\n      const { id, subject, durationSeconds, startedAt, mode } = data;\n      const validId = typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);\n      const validSubject = typeof subject === 'string' && !!subject.trim() && subject.trim().length <= 60;\n      const validDuration = Number.isInteger(durationSeconds) && durationSeconds >= 1 && durationSeconds <= 86400;\n      const validStartedAt = typeof startedAt === 'string' && Number.isFinite(Date.parse(startedAt));\n      const validMode = ['manual', 'pose'].includes(mode);\n\n      if (!validId || !validSubject || !validDuration || !validStartedAt || !validMode) {\n        return reply(400, { error: '과목, 시간 또는 기록 형식이 올바르지 않습니다.' });\n      }\n\n      const item = {\n        id,\n        subject: subject.trim(),\n        durationSeconds,\n        startedAt: new Date(startedAt).toISOString(),\n        mode,\n        savedAt: now().toISOString()\n      };\n\n      try {\n        await store.put(owner, item);\n      } catch (error) {\n        if (error.name === 'ConditionalCheckFailedException') {\n          return reply(200, { id, duplicate: true });\n        }\n        throw error;\n      }\n\n      return reply(201, { item });\n    } catch (error) {\n      console.error('Storage failure:', error.name);\n      return reply(500, { error: '저장소 연결에 실패했습니다. 잠시 후 다시 시도해주세요.' });\n    }\n  };\n}\n\nlet liveHandler;\nexports.handler = async event => {\n  if (!liveHandler) {\n    const { DynamoDBClient } = require('@aws-sdk/client-dynamodb');\n    const { DynamoDBDocumentClient, PutCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');\n    const db = DynamoDBDocumentClient.from(new DynamoDBClient({}));\n    const TableName = process.env.TABLE_NAME;\n\n    liveHandler = makeHandler({\n      store: {\n        put: (owner, item) => db.send(new PutCommand({\n          TableName,\n          Item: { ...item, owner },\n          ConditionExpression: 'attribute_not_exists(id)'\n        })),\n        list: async owner => {\n          const result = await db.send(new QueryCommand({\n            TableName,\n            IndexName: 'BySavedAt',\n            KeyConditionExpression: '#owner = :owner',\n            ExpressionAttributeNames: { '#owner': 'owner' },\n            ExpressionAttributeValues: { ':owner': owner },\n            ScanIndexForward: false,\n            Limit: 50\n          }));\n          return (result.Items || []).map(({ owner, ...item }) => item);\n        }\n      }\n    });\n  }\n  return liveHandler(event);\n};\n\nexports.makeHandler = makeHandler;\nexports.getUserId = getUserId;\n"
         }
       }
     },
@@ -186,6 +184,29 @@
         }
       }
     },
+    "JwtAuthorizer": {
+      "Type": "AWS::ApiGatewayV2::Authorizer",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "AuthorizerType": "JWT",
+        "IdentitySource": [
+          "$request.header.Authorization"
+        ],
+        "Name": "focus-sense-cognito",
+        "JwtConfiguration": {
+          "Audience": [
+            {
+              "Ref": "AppClientId"
+            }
+          ],
+          "Issuer": {
+            "Fn::Sub": "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPoolId}"
+          }
+        }
+      }
+    },
     "Integration": {
       "Type": "AWS::ApiGatewayV2::Integration",
       "Properties": {
@@ -209,6 +230,10 @@
           "Ref": "Api"
         },
         "RouteKey": "GET /sessions",
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "JwtAuthorizer"
+        },
         "Target": {
           "Fn::Sub": "integrations/${Integration}"
         }
@@ -221,6 +246,10 @@
           "Ref": "Api"
         },
         "RouteKey": "POST /sessions",
+        "AuthorizationType": "JWT",
+        "AuthorizerId": {
+          "Ref": "JwtAuthorizer"
+        },
         "Target": {
           "Fn::Sub": "integrations/${Integration}"
         }
@@ -271,6 +300,11 @@
     "FunctionName": {
       "Value": {
         "Ref": "Function"
+      }
+    },
+    "AuthorizerId": {
+      "Value": {
+        "Ref": "JwtAuthorizer"
       }
     }
   }

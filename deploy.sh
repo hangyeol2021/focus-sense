@@ -1,31 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
+
 TASK_REGION="${AWS_REGION:-ap-northeast-2}"
-TASK_STACK="study-cloud-demo"
+TASK_STACK="${STACK_NAME:-study-cloud-demo}"
+
 echo "Region: $TASK_REGION / Stack: $TASK_STACK"
 aws sts get-caller-identity --query '{Account:Account,Arn:Arn}' --output table
-echo 'This creates billable AWS resources: HTTP API, Lambda, DynamoDB, and logs.'
-echo 'Existing stack with this name will be updated. Read README before continuing.'
+
+echo 'This deploys/updates billable AWS resources: HTTP API, Lambda, DynamoDB, IAM, and logs.'
+echo 'It expects an existing Amazon Cognito User Pool and SPA App Client.'
+echo 'Do not run this against the live stack unless you intend to update AWS resources.'
+
 read -r -p 'Type DEPLOY to continue: ' TASK_CONFIRM
-if [[ "$TASK_CONFIRM" != DEPLOY ]]; then exit 0; fi
-read -r -s -p 'Choose a private access password (32-128 letters, digits, _ or -): ' TASK_TOKEN
-echo
-if [[ ! "$TASK_TOKEN" =~ ^[a-zA-Z0-9_-]{32,128}$ ]]; then echo 'Invalid password length or characters.'; exit 1; fi
-read -r -p 'Browser origin [http://localhost:8080]: ' TASK_ORIGIN
-TASK_ORIGIN="${TASK_ORIGIN:-http://localhost:8080}"
-umask 077
-TASK_PARAMS=$(mktemp)
-trap 'rm -f -- "$TASK_PARAMS"; unset TASK_TOKEN' EXIT
-export TASK_TOKEN TASK_ORIGIN
-python3 - "$TASK_PARAMS" <<'PY'
-import json, os, sys
-with open(sys.argv[1], 'w') as stream:
-    json.dump([{'ParameterKey':'AccessToken','ParameterValue':os.environ['TASK_TOKEN']},
-               {'ParameterKey':'AllowedOrigin','ParameterValue':os.environ['TASK_ORIGIN']}], stream)
-PY
-unset TASK_TOKEN
-aws cloudformation validate-template --region "$TASK_REGION" --template-body file://cloudformation.json >/dev/null
-aws cloudformation deploy --region "$TASK_REGION" --stack-name "$TASK_STACK" --template-file cloudformation.json \
-  --capabilities CAPABILITY_IAM --parameter-overrides "file://$TASK_PARAMS" --no-fail-on-empty-changeset
-aws cloudformation describe-stacks --region "$TASK_REGION" --stack-name "$TASK_STACK" --query 'Stacks[0].Outputs' --output table
+if [[ "$TASK_CONFIRM" != "DEPLOY" ]]; then
+  exit 0
+fi
+
+read -r -p 'Cognito User Pool ID: ' TASK_USER_POOL_ID
+if [[ -z "$TASK_USER_POOL_ID" ]]; then
+  echo 'User Pool ID is required.'
+  exit 1
+fi
+
+read -r -p 'Cognito App Client ID: ' TASK_APP_CLIENT_ID
+if [[ -z "$TASK_APP_CLIENT_ID" ]]; then
+  echo 'App Client ID is required.'
+  exit 1
+fi
+
+read -r -p 'Browser origin [https://dd0vak8p8f011.cloudfront.net]: ' TASK_ORIGIN
+TASK_ORIGIN="${TASK_ORIGIN:-https://dd0vak8p8f011.cloudfront.net}"
+TASK_ORIGIN="${TASK_ORIGIN%/}"
+
+aws cloudformation validate-template   --region "$TASK_REGION"   --template-body file://cloudformation.json >/dev/null
+
+aws cloudformation deploy   --region "$TASK_REGION"   --stack-name "$TASK_STACK"   --template-file cloudformation.json   --capabilities CAPABILITY_IAM   --parameter-overrides     AllowedOrigin="$TASK_ORIGIN"     UserPoolId="$TASK_USER_POOL_ID"     AppClientId="$TASK_APP_CLIENT_ID"   --no-fail-on-empty-changeset
+
+aws cloudformation describe-stacks   --region "$TASK_REGION"   --stack-name "$TASK_STACK"   --query 'Stacks[0].Outputs'   --output table
