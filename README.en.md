@@ -4,9 +4,9 @@
 
 A web service that automatically measures study time through webcam-based pose recognition and stores study records in AWS Cloud for each Google account.
 
-## Live Demo
+## Demo
 
-https://dd0vak8p8f011.cloudfront.net
+The deployed service (AWS) is currently shut down to save operating costs. The architecture and source code below show how it was built.
 
 ## Key Features
 
